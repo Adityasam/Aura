@@ -328,6 +328,17 @@
             box-shadow: 0 10px 25px rgba(255, 77, 77, 0.4);
         }
 
+        /* fixed-size slot: keeps the prev/next arrows in place while the loader replaces play/pause */
+        .play-slot {
+            width: 60px;
+            height: 60px;
+            flex: none;
+        }
+
+        .play-slot > img {
+            display: block;
+        }
+
         .play-btn-main:hover {
             transform: scale(1.1);
             box-shadow: 0 12px 30px rgba(255, 77, 77, 0.5);
@@ -1092,7 +1103,7 @@
 
                         <div class="d-flex align-items-center gap-4">
                             <i class="fas fa-backward control-btn" onclick="prev_song()"></i>
-                            <div class="position-relative">
+                            <div class="position-relative play-slot">
                                 <img src="/static/icons/play.webp" alt="" onclick="play_current()" id="play-btn" class="play-btn-main">
                                 <img src="/static/icons/pause.png" onclick="player.pause()" alt="" hidden id="pause-btn" class="play-btn-main">
                                 <div id="song-loader" hidden class="position-absolute top-50 start-50 translate-middle">
