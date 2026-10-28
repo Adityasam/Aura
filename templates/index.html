@@ -1288,6 +1288,7 @@
     let downloadingId = null;      // song id whose file is being downloaded right now
     let playRequestedId = null;    // play was pressed while that download was still running
     let streamCtl = null;          // AbortController of the song stream feeding the player right now
+    let fileCtl = null;            // AbortController of the whole-file download (video, fallback, no-MediaSource browsers)
 
     // Streaming: songs play from the first ~10 s chunk via MediaSource (ManagedMediaSource on iPhone/iPad)
     const STREAM_TYPE = 'audio/mp4; codecs="mp4a.40.2"';
@@ -1661,7 +1662,7 @@
     async function load_song(song, autoPlay = true) {
         try {
             const id = song.id;
-            stopStream();  // switching songs: drop the previous download (it would be fed into the wrong song)
+            stopDownloads();  // switching songs: cancel the previous song's download (stream or whole file)
             currentSongId = song.id;
             currentSong = song;
             currentAutoPlay = autoPlay;
@@ -1741,6 +1742,17 @@
         streamCtl.abort();
         streamCtl = null;
         downloadingId = playRequestedId = null;
+    }
+
+    // Cancel whatever download is running, so a song the listener left can't finish later and take over the player
+    function stopDownloads() {
+        stopStream();
+        if (fileCtl) {
+            fileCtl.abort();
+            fileCtl = null;
+            downloadingId = playRequestedId = null;
+        }
+        isLoading = false;
     }
 
     // Streamed download: the server sends the song as ~10 s fragmented-MP4 chunks. Each chunk goes straight into
@@ -1829,13 +1841,17 @@
 
     // Full-file download: server sends whole song, cache one blob in IndexedDB
     function legacyLoad(song, id, fetchType, autoPlay, needsImageUpdate) {
+        if (fileCtl) fileCtl.abort();
+        const ctl = fileCtl = new AbortController();
         downloadingId = id;
-        fetch(`/load_song?id=${id}&type=${fetchType}`)
+        fetch(`/load_song?id=${id}&type=${fetchType}`, { signal: ctl.signal })
             .then(res => {
                 if (!res.ok) throw new Error(`Download failed (${res.status})`);
                 return res.blob();
             })
             .then(blob => {
+                if (ctl.signal.aborted) return;  // listener moved on while the last bytes arrived
+                fileCtl = null;
                 // Never play or save an error response as if it were the song
                 if (!isPlayableBlob(blob)) throw new Error("Download returned no playable file");
                 if (currentAudioObjectUrl) URL.revokeObjectURL(currentAudioObjectUrl);
@@ -1850,6 +1866,8 @@
                 saveBlob(song);
             })
             .catch(err => {
+                if (ctl.signal.aborted) return;  // cancelled because the listener switched songs: not an error
+                if (fileCtl === ctl) fileCtl = null;
                 console.error(err);
                 isLoading = false;
                 if (downloadingId === id) downloadingId = null;
