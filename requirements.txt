@@ -1,5 +1,4 @@
 Flask
 flask-cors
 requests
-beautifulsoup4
 yt-dlp
