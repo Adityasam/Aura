@@ -2,3 +2,4 @@ Flask
 flask-cors
 requests
 yt-dlp
+yt-dlp-ejs
