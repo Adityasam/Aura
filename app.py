@@ -135,6 +135,23 @@ def get_search_results(query, search_type, limit=10):
 
     return song_info
 
+def cors_thumbnail(songid, url):
+    """YouTube's WebP thumbnails (i.ytimg.com/vi_webp/...) are sent without CORS headers, so the player
+    (which loads cover art with crossOrigin) can't show or save them. The JPEG twins under /vi/ have CORS.
+    Use the max-res JPEG when it exists, else hqdefault (present for every video)."""
+    m = re.match(r'https://i\.ytimg\.com/vi(?:_webp)?/[\w-]+/(\w+)\.(?:webp|jpg)', url or '')
+    if url and not m:
+        return url                       # not a YouTube thumbnail (e.g. music album art): leave as is
+    name = m.group(1) if m else 'maxresdefault'
+    jpg = f"https://i.ytimg.com/vi/{songid}/{name}.jpg"
+    try:
+        if requests.head(jpg, timeout=5).status_code == 200:
+            return jpg
+    except requests.RequestException:
+        pass
+    return f"https://i.ytimg.com/vi/{songid}/hqdefault.jpg"
+
+
 @app.route('/get_song_info', methods=['GET'])
 def get_song_info():
     songid = request.args.get('id')
@@ -155,7 +172,7 @@ def get_song_info():
             return jsonify({
                 "song_name": info.get("title", "Unknown Song"),
                 "artist_name": info.get("uploader", info.get("creator", "Unknown Artist")),
-                "image": info.get("thumbnail", ""),
+                "image": cors_thumbnail(songid, info.get("thumbnail", "")),
                 "id": songid,
                 "resultType": "song"
             })

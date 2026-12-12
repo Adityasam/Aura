@@ -965,6 +965,29 @@
             transform: scale(0.95);
         }
 
+        .confirm-btn:disabled {
+            opacity: 0.6;
+            pointer-events: none;
+        }
+
+        .url-input-box {
+            background: var(--glass);
+            border: 1px solid var(--glass-border);
+            border-radius: var(--radius-md);
+            padding: 4px;
+            margin-bottom: 0.75rem;
+        }
+
+        .url-input-box:focus-within {
+            border-color: rgba(255, 77, 77, 0.5);
+        }
+
+        .url-error {
+            color: #ff4d4d;
+            font-size: 0.85rem;
+            margin-bottom: 0.75rem;
+        }
+
         /* Mobile adjustments */
         @media (max-width: 768px) {
             .app-header { padding: 1rem; }
@@ -1065,6 +1088,9 @@
                     <i class="fas fa-search"></i>
                 </button>
             </div>
+        </div>
+        <div class="header-burger" onclick="open_url_dialog()" title="Download from YouTube link">
+            <i class="fas fa-link"></i>
         </div>
     </header>
 
@@ -1236,6 +1262,22 @@
             <button class="confirm-btn confirm-btn-delete" onclick="confirm_delete()">Delete</button>
         </div>
     </div>
+
+    <!-- Download from YouTube link -->
+    <div class="side-menu-overlay" id="url-overlay" onclick="close_url_dialog()"></div>
+    <div class="confirm-dialog" id="url-dialog">
+        <div class="confirm-title">Download from YouTube</div>
+        <div class="confirm-message mb-3">Paste a YouTube or YouTube Music link</div>
+        <div class="url-input-box">
+            <input type="text" class="form-control" id="url-input" placeholder="https://youtu.be/..."
+                autocomplete="off" onkeypress="if(event.key==='Enter') download_from_url()">
+        </div>
+        <div class="url-error" id="url-error" hidden></div>
+        <div class="confirm-actions">
+            <button class="confirm-btn confirm-btn-cancel" onclick="close_url_dialog()">Cancel</button>
+            <button class="confirm-btn confirm-btn-delete" id="url-go" onclick="download_from_url()">Download</button>
+        </div>
+    </div>
 </body>
 <script>
     const parent = document.getElementById("song-list");
@@ -1338,6 +1380,12 @@
         });
     }
 
+    // YouTube's WebP thumbnails (i.ytimg.com/vi_webp/...) have no CORS headers, so they can't be shown with
+    // crossOrigin or saved; the JPEG twin under /vi/ can.
+    function corsThumb(url) {
+        return url ? url.replace(/^https:\/\/i\.ytimg\.com\/vi_webp\/([\w-]+)\/(\w+)\.webp/, "https://i.ytimg.com/vi/$1/$2.jpg") : url;
+    }
+
     async function saveBlob(song) {
         if (!db) return;
         
@@ -1347,12 +1395,18 @@
             song.image = song.image.replace("w60-h60", "w400-h400");
             delete song.image_blob;
         }
+        if (corsThumb(song.image) !== song.image) song.image = corsThumb(song.image);
         
         if (!song.image_blob && song.image) {
             try {
-                const response = await fetch(song.image);
+                let response = await fetch(song.image);
+                // old videos have no max-res thumbnail: fall back to hqdefault, which every video has
+                if (!response.ok && /i\.ytimg\.com\/vi\//.test(song.image)) {
+                    song.image = song.image.replace(/\/\w+\.jpg$/, "/hqdefault.jpg");
+                    response = await fetch(song.image);
+                }
                 const blob = await response.blob();
-                song.image_blob = blob;
+                if (response.ok && blob.type.startsWith("image/")) song.image_blob = blob;
             } catch (e) {
                 console.error("Failed to save image blob:", e);
             }
@@ -1460,6 +1514,67 @@
             create_saved_song_list();
             close_confirm();
         };
+    }
+
+    function open_url_dialog() {
+        const input = document.getElementById('url-input');
+        input.value = "";
+        document.getElementById('url-error').hidden = true;
+        document.getElementById('url-go').disabled = false;
+        document.getElementById('url-go').textContent = "Download";
+        document.getElementById('url-dialog').classList.add('active');
+        document.getElementById('url-overlay').classList.add('active');
+        setTimeout(() => input.focus(), 50);
+    }
+
+    function close_url_dialog() {
+        document.getElementById('url-dialog').classList.remove('active');
+        document.getElementById('url-overlay').classList.remove('active');
+    }
+
+    // Video id from watch / youtu.be / shorts / embed / live / music.youtube.com links, or a bare 11-char id
+    function youtube_id(text) {
+        text = text.trim();
+        if (/^[\w-]{11}$/.test(text)) return text;
+        let url;
+        try { url = new URL(/^https?:\/\//i.test(text) ? text : "https://" + text); } catch (e) { return null; }
+        const host = url.hostname.replace(/^(www|m|music)\./, "");
+        let id = null;
+        if (host === "youtu.be") id = url.pathname.split("/")[1];
+        else if (host === "youtube.com" || host === "youtube-nocookie.com") {
+            id = url.searchParams.get("v");
+            const m = url.pathname.match(/^\/(shorts|embed|live|v)\/([\w-]{11})/);
+            if (!id && m) id = m[2];
+        }
+        return id && /^[\w-]{11}$/.test(id) ? id : null;
+    }
+
+    function download_from_url() {
+        const error = document.getElementById('url-error');
+        const go = document.getElementById('url-go');
+        const id = youtube_id(document.getElementById('url-input').value);
+        if (!id) {
+            error.textContent = "That doesn't look like a YouTube link";
+            error.hidden = false;
+            return;
+        }
+        error.hidden = true;
+        go.disabled = true;
+        go.textContent = "Fetching...";
+        fetch(`/get_song_info?id=${id}`)
+            .then(res => res.json())
+            .then(song => {
+                if (!song || song.error) throw new Error("not found");
+                close_url_dialog();
+                show_toast(`Downloading "${song.song_name}"`);
+                load_song(song, true);  // plays it and saves it to the library once downloaded
+            })
+            .catch(() => {
+                error.textContent = "Couldn't find that video. Check the link and try again.";
+                error.hidden = false;
+                go.disabled = false;
+                go.textContent = "Download";
+            });
     }
 
     function export_songs() {
@@ -1695,6 +1810,10 @@
             if (imageUrl && imageUrl.includes("w60-h60")) {
                 imageUrl = imageUrl.replace("w60-h60", "w400-h400");
                 song.image = imageUrl;
+                needsImageUpdate = true;
+            }
+            if (corsThumb(imageUrl) !== imageUrl) {
+                imageUrl = song.image = corsThumb(imageUrl);
                 needsImageUpdate = true;
             }
 
@@ -1988,7 +2107,7 @@
         temp.setAttribute("data-song-id", song.id);
         if (currentSongId === song.id) temp.classList.add("selected");
 
-        let displayImage = song.image || "/static/img/bg.png";
+        let displayImage = corsThumb(song.image) || "/static/img/bg.png";
         if (mode === "offline" && song.image_blob instanceof Blob) {
             displayImage = URL.createObjectURL(song.image_blob);
             cardObjectUrls.push(displayImage);
@@ -2095,6 +2214,16 @@
         }
     }
 
+    // Songs saved from pasted links before the thumbnail fix have no picture: fetch the JPEG and save it once.
+    let thumbsRepaired = false;
+    async function repairThumbs() {
+        if (thumbsRepaired) return;
+        thumbsRepaired = true;
+        for (const song of savedSongs.filter(s => !(s.image_blob instanceof Blob) && /i\.ytimg\.com\/vi(_webp)?\//.test(s.image || ""))) {
+            await saveBlob(song);
+        }
+    }
+
     async function create_saved_song_list() {
         if (!db) return;
         const tx = db.transaction('songs', 'readonly');
@@ -2103,6 +2232,7 @@
         request.onsuccess = () => {
             savedSongs = request.result;
             savedSongs.sort((a, b) => (b.index || 0) - (a.index || 0));
+            repairThumbs();
             document.getElementById("library-count").innerHTML = `${savedSongs.length} Songs`;
             if (currentMode === "offline") create_song_card();
         };
